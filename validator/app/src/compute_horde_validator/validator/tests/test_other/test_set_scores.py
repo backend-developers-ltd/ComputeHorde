@@ -424,5 +424,6 @@ def test_set_scores__deregistered_hotkey_gets_no_share_of_coldkey_score(pylon_cl
         Miner.objects.create(hotkey="deregistered_miner", coldkey="coldkey_000")
         set_scores()
 
-    weights = pylon_client_mock.identity.put_weights.call_args.args[0]
-    assert weights["stable_miner_000"] == LF(weights["stable_miner_001"])
+    pylon_client_mock.identity.put_weights.assert_called_once_with(
+        {"stable_miner_000": LF(0.5), "stable_miner_001": LF(0.5)}
+    )
