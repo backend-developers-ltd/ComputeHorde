@@ -3,13 +3,14 @@ import datetime
 from asgiref.sync import async_to_sync
 from celery.utils.log import get_task_logger
 from compute_horde.dynamic_config import fetch_dynamic_configs_from_contract, sync_dynamic_config
+from compute_horde.executor_class import MAX_EXECUTOR_TIMEOUT
 from compute_horde.receipts.store.local import LocalFilesystemPagedReceiptStore
 from compute_horde.smart_contracts.map_contract import get_dynamic_config_types_from_settings
 from constance import config
 from django.conf import settings
 
 from compute_horde_miner.celery import app
-from compute_horde_miner.miner import eviction, quasi_axon
+from compute_horde_miner.miner import eviction, input_cache, quasi_axon
 from compute_horde_miner.miner.manifest_commitment import commit_manifest
 from compute_horde_miner.miner.models import Validator
 from compute_horde_miner.miner.pylon import pylon_client
@@ -124,3 +125,13 @@ def prepare_executor_image():
     from compute_horde_miner.miner.executor_manager import current
 
     async_to_sync(current.executor_manager.prepare_executor_image)()
+
+
+@app.task(time_limit=int(MAX_EXECUTOR_TIMEOUT))
+def fill_input_cache(entry_id: str, url: str, ttl: int) -> None:
+    input_cache.fill(entry_id, url, ttl)
+
+
+@app.task
+def sweep_input_cache() -> None:
+    input_cache.sweep()

@@ -57,6 +57,7 @@ services:
       - LOCAL_RECEIPTS_ROOT=/receipts/
     volumes:
       - ${HOST_WALLET_DIR}:/root/.bittensor/wallets
+      - ${HOST_WALLET_DIR}/../../.cache/horde/miner:/root/.cache/horde/miner
       - ${HOST_VENDOR_DIR:-/tmp}:/root/vendor
       # mounting host docker socket to allow running executor images on host machine
       - /var/run/docker.sock:/var/run/docker.sock
@@ -86,6 +87,7 @@ services:
       - LOCAL_RECEIPTS_ROOT=/receipts/
     volumes:
       - ${HOST_WALLET_DIR}:/root/.bittensor/wallets
+      - ${HOST_WALLET_DIR}/../../.cache/horde/miner:/root/.cache/horde/miner
       - ${HOST_VENDOR_DIR:-/tmp}:/root/vendor
       - receipts:/receipts/
     command: ./celery-entrypoint.sh

@@ -1,4 +1,3 @@
-import hashlib
 import os
 import re
 import shutil
@@ -10,6 +9,7 @@ from pathlib import Path
 from time import time
 
 import httpx
+from compute_horde_core.input_cache import expires_at, is_fresh, key_digest
 from compute_horde_core.untrusted_files import open_directory, split_relative_path
 from compute_horde_core.volume import (
     HuggingfaceVolume,
@@ -123,7 +123,7 @@ class InputCache:
         except ValueError as e:
             raise VolumeDownloadFailed("Invalid cached input path", str(e)) from e
         assert volume.cache_key is not None
-        digest = hashlib.sha256(volume.cache_key.encode()).hexdigest()
+        digest = key_digest(volume.cache_key)
         path = self.root / digest
         if volume.relative_path in self.mounts:
             raise VolumeDownloadFailed("Conflicting cached input destinations")
@@ -138,8 +138,7 @@ class InputCache:
                 row
                 and st
                 and st.st_ctime_ns == row["ctime_ns"]
-                and now < row["expires"]
-                and 0 <= now - row["completed"] < volume.cache_ttl_seconds
+                and is_fresh(row["completed"], row["expires"], volume.cache_ttl_seconds, now)
             ):
                 self.mounts[volume.relative_path] = path
                 yield False
@@ -172,7 +171,7 @@ class InputCache:
             st = path.stat()
             db.execute(
                 "UPDATE entries SET completed=?, expires=?, size=?, ctime_ns=? WHERE digest=?",
-                (completed, completed + min(ttl, 10**20), st.st_size, st.st_ctime_ns, digest),
+                (completed, expires_at(completed, ttl), st.st_size, st.st_ctime_ns, digest),
             )
         except BaseException:
             self._remove(db, digest)

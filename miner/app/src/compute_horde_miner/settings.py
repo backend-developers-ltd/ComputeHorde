@@ -294,6 +294,11 @@ CELERY_MESSAGE_COMPRESSION = "gzip"  # result compression
 CELERY_SEND_EVENTS = True  # needed for worker monitoring
 
 SHARED_CELERY_BEAT_SCHEDULE = {
+    "sweep_input_cache": {
+        "task": "compute_horde_miner.miner.tasks.sweep_input_cache",
+        "schedule": timedelta(minutes=5),
+        "options": {"expires": 300},
+    },
     "fetch_dynamic_config": {
         "task": "compute_horde_miner.miner.tasks.fetch_dynamic_config",
         "schedule": timedelta(minutes=5),
@@ -433,6 +438,7 @@ DEFAULT_EXECUTOR_CLASS = (
 )
 ADDRESS_FOR_EXECUTORS = env.str("ADDRESS_FOR_EXECUTORS", default="")
 PORT_FOR_EXECUTORS = env.int("PORT_FOR_EXECUTORS")
+MINER_CACHE_MAX_BYTES = env.int("MINER_CACHE_MAX_BYTES", default=20 * 1024**3)
 EXECUTOR_CACHE_MAX_BYTES = env.int("EXECUTOR_CACHE_MAX_BYTES", default=20 * 1024**3)  # 20 GB
 HOTKEYS_FOR_MAIN_HOTKEY_SELECTION = env.list("HOTKEYS_FOR_MAIN_HOTKEY_SELECTION", default=[])
 

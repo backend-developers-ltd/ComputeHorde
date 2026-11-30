@@ -12,7 +12,7 @@ import zipfile
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
 from functools import wraps
-from typing import Any
+from typing import Any, BinaryIO
 
 import httpx
 import huggingface_hub
@@ -64,6 +64,7 @@ class VolumeDownloader(metaclass=abc.ABCMeta):
     def __init__(self) -> None:
         self.max_size_bytes = 2147483648
         self.max_retries = 3
+        self.cached_file_download: Callable[[SingleFileVolume, BinaryIO, int], Awaitable[bool]] | None = None
         self.cache_hook: Callable[..., AbstractContextManager[bool]] | None = None
 
     @classmethod
@@ -196,6 +197,9 @@ class SingleFileVolumeDownloader(VolumeDownloader):
         file_path.parent.mkdir(parents=True, exist_ok=True)
         with file_path.open("wb") as file:
             async with self._semaphore:
+                if self.volume.cache_ttl_seconds and self.cached_file_download:
+                    if await self.cached_file_download(self.volume, file, self.max_size_bytes):
+                        return
                 await download_get(
                     file, self.volume.url, max_size_bytes=self.max_size_bytes, max_retries=self.max_retries
                 )
@@ -246,6 +250,7 @@ class MultiVolumeDownloader(VolumeDownloader):
             downloader = VolumeDownloader.for_volume(sub_volume)
             downloader.max_size_bytes = self.max_size_bytes
             downloader.max_retries = self.max_retries
+            downloader.cached_file_download = self.cached_file_download
             downloader.cache_hook = self.cache_hook
             await downloader.download(directory)
 
