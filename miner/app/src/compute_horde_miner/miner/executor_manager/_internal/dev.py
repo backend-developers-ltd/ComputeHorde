@@ -12,6 +12,7 @@ from compute_horde_miner.miner.executor_manager._internal.base import (
 from compute_horde_miner.miner.executor_manager.executor_port_dispenser import (
     executor_port_dispenser,
 )
+from compute_horde_miner.miner.input_cache_auth import issue_cache_token
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ class DevExecutorManager(BaseExecutorManager):
         env = {
             "MINER_ADDRESS": f"ws://{settings.ADDRESS_FOR_EXECUTORS}:{settings.PORT_FOR_EXECUTORS}",
             "EXECUTOR_TOKEN": token,
+            "MINER_CACHE_TOKEN": issue_cache_token(),
             "EXECUTOR_CACHE_MAX_BYTES": str(settings.EXECUTOR_CACHE_MAX_BYTES),
             "PATH": os.environ["PATH"],
             "NGINX_PORT": str(nginx_port),

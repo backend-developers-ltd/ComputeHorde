@@ -283,6 +283,7 @@ LOGGING = {
 }
 
 MINER_ADDRESS = env.str("MINER_ADDRESS")
+MINER_CACHE_TOKEN = env.str("MINER_CACHE_TOKEN", default="")
 
 # Default port exposed for users to interface with a streaming type job
 # To be provided as an environment variable when triggering the run_executor command

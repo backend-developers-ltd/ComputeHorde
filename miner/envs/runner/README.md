@@ -28,6 +28,9 @@ docker run --runtime=nvidia --gpus all backenddevelopersltd/compute-horde-job:v0
 If everything works fine, you should see `mQNJTt` and nothing else in stdout (some warnings in stderr) 
 are negligible.
 
+The HTTP service and Celery worker share the host directory `~/.cache/horde/miner` for cached HTTP inputs.
+Set `MINER_CACHE_MAX_BYTES` to change the five-minute cleanup target (20 GiB by default).
+
 Put your miner configuration into `.env` file (see [.env.template](.env.template) for reference)
 
 Copy this to `docker-compose.yml`:

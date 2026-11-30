@@ -45,6 +45,7 @@ from compute_horde_core.volume import (
 from django.conf import settings
 
 from compute_horde_executor.executor.input_cache import InputCache
+from compute_horde_executor.executor.miner_cache import MinerCache
 from compute_horde_executor.executor.miner_client import (
     ExecutionResult,
     JobResult,
@@ -496,6 +497,10 @@ class BaseJobRunner(ABC):
                     volume.token = settings.HF_ACCESS_TOKEN
             if self.input_cache:
                 volume_downloader.cache_hook = self.input_cache.prepare
+                if settings.MINER_CACHE_TOKEN:
+                    volume_downloader.cached_file_download = MinerCache(
+                        settings.MINER_ADDRESS, settings.MINER_CACHE_TOKEN
+                    ).download
             try:
                 await volume_downloader.download(self.volume_mount_dir)
                 if self.input_cache:

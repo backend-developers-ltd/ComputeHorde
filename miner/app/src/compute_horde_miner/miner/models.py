@@ -1,3 +1,4 @@
+import uuid
 from collections.abc import Iterable
 from enum import Enum
 from typing import Self
@@ -145,3 +146,23 @@ class ClusterMiner(models.Model):
 
     def __str__(self):
         return f"hotkey: {self.hotkey}"
+
+
+class InputCacheFile(models.Model):
+    class State(models.TextChoices):
+        QUEUED = "queued"
+        FILLING = "filling"
+        READY = "ready"
+        FAILED = "failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # A superseded generation keeps its location for outstanding GETs.
+    digest = models.CharField(max_length=64, unique=True, null=True)
+    state = models.CharField(max_length=8, choices=State.choices, default=State.QUEUED)
+    state_since = models.FloatField()
+    completed = models.FloatField(null=True)
+    expires = models.FloatField(null=True, db_index=True)
+    size = models.BigIntegerField(default=0)
+    ctime_ns = models.BigIntegerField(null=True)
+    # Anonymous delivery IDs and their deadlines, updated under the file row lock.
+    pending = models.JSONField(default=dict)

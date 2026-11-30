@@ -1,18 +1,19 @@
+import asyncio
 import hashlib
 import shutil
 import subprocess
 import sys
 import threading
-import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from asgiref.sync import async_to_sync
 from compute_horde.job_errors import JobError
-from compute_horde.protocol_messages import V0InitialJobRequest, V0JobRequest
 from compute_horde_core.volume import (
     SingleFileVolume,
     SingleFileVolumeDownloader,
@@ -23,7 +24,9 @@ from pydantic import ValidationError
 
 from compute_horde_executor.executor import input_cache
 from compute_horde_executor.executor.input_cache import InputCache
+from compute_horde_executor.executor.job_driver import JobDriver
 from compute_horde_executor.executor.job_runner import DefaultJobRunner
+from compute_horde_executor.executor.tests.input_cache_helpers import prepare
 
 
 @pytest.fixture
@@ -219,39 +222,6 @@ def runner(new_runner):
     return new_runner()
 
 
-def prepare(runner, volumes, validator="validator-A"):
-    job_id = str(uuid.uuid4())
-    executor_class = "spin_up-4min.gpu-24gb"
-    runner.initial_job_request = V0InitialJobRequest.model_validate(
-        {
-            "job_uuid": job_id,
-            "executor_class": executor_class,
-            "timeout_seconds": 30,
-            "job_started_receipt_payload": {
-                "job_uuid": job_id,
-                "miner_hotkey": "miner",
-                "validator_hotkey": validator,
-                "timestamp": "2025-01-01T00:00:00Z",
-                "executor_class": executor_class,
-                "is_organic": True,
-                "ttl": 5,
-            },
-            "job_started_receipt_signature": "fixture",
-        }
-    )
-    runner.full_job_request = V0JobRequest.model_validate(
-        {
-            "job_uuid": job_id,
-            "executor_class": executor_class,
-            "docker_image": "busybox:1.37",
-            "docker_run_options_preset": "none",
-            "docker_run_cmd": [],
-            "volume": {"volume_type": "multi_volume", "volumes": volumes},
-        }
-    )
-    async_to_sync(runner.download_volume)()
-
-
 def test_multi_volume_mount_targets(runner, origin):
     base, requests = origin
     cached = HTTPInputVolume(url=base + "/data", cache_key="data", cache_ttl_seconds=3600)
@@ -383,3 +353,97 @@ def test_job_inputs_can_exceed_budget_until_cleanup(runner, origin):
     assert {name: path.read_bytes() for name, path in mounts.items()} == {"a": b"/a", "b": b"/b"}
     async_to_sync(runner.sweep_input_cache)()
     assert {name for name, path in mounts.items() if path.exists()} == {"b"}
+
+
+@pytest.fixture
+def miner_endpoint(settings):
+    settings.MINER_ADDRESS = "ws://miner.test"
+    settings.MINER_CACHE_TOKEN = "test-token"
+    return "http://miner.test/v1/input-cache/files"
+
+
+@pytest.mark.httpx_mock(should_mock=lambda request: request.url.host == "miner.test")
+@pytest.mark.parametrize("outcome", ["unsupported", "unreachable", "lost-connection"])
+def test_miner_fallback(runner, origin, miner_endpoint, httpx_mock, outcome):
+    if outcome == "unsupported":
+        httpx_mock.add_response(method="POST", url=miner_endpoint, status_code=404)
+    elif outcome == "unreachable":
+        httpx_mock.add_exception(
+            httpx.ConnectError("unreachable"), method="POST", url=miner_endpoint
+        )
+    else:
+
+        class Interrupted(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"partial from miner"
+                raise httpx.ReadError("connection lost")
+
+        httpx_mock.add_response(
+            method="POST",
+            url=miner_endpoint,
+            status_code=303,
+            headers={"Location": miner_endpoint + "/id"},
+        )
+        httpx_mock.add_response(method="GET", url=miner_endpoint + "/id", stream=Interrupted())
+    base, requests = origin
+    volume = SingleFileVolume(
+        url=base + "/direct", relative_path="data", cache_key="k", cache_ttl_seconds=60
+    )
+    prepare(runner, [volume.model_dump()])
+    assert (runner.input_cache.mounts["data"].read_bytes(), requests) == (
+        b"/direct",
+        [("GET", "/direct")],
+    )
+
+
+@pytest.mark.httpx_mock(should_mock=lambda request: request.url.host == "miner.test")
+@pytest.mark.parametrize(("stage", "status"), [("POST", 401), ("GET", 403)])
+def test_miner_auth_rejection_never_falls_back(
+    runner, origin, miner_endpoint, httpx_mock, stage, status
+):
+    if stage == "GET":
+        httpx_mock.add_response(
+            method="POST",
+            url=miner_endpoint,
+            status_code=303,
+            headers={"Location": miner_endpoint + "/id"},
+        )
+    httpx_mock.add_response(method=stage, status_code=status)
+    base, requests = origin
+    volume = SingleFileVolume(url=base, relative_path="data", cache_key="k", cache_ttl_seconds=60)
+    with pytest.raises(JobError, match="authentication rejected"):
+        prepare(runner, [volume.model_dump()])
+    assert (runner.input_cache.mounts, requests) == ({}, [])
+
+
+@pytest.mark.httpx_mock(should_mock=lambda request: request.url.host == "miner.test")
+def test_miner_polling_obeys_job_deadline(runner, origin, miner_endpoint, httpx_mock):
+    httpx_mock.add_response(
+        method="POST",
+        url=miner_endpoint,
+        status_code=202,
+        headers={"Location": miner_endpoint + "/id", "Retry-After": "0"},
+    )
+    httpx_mock.add_response(
+        method="GET", url=miner_endpoint + "/id", status_code=202, headers={"Retry-After": "10"}
+    )
+    base, requests = origin
+    volume = SingleFileVolume(url=base, relative_path="data", cache_key="k", cache_ttl_seconds=60)
+    runner.get_job_volume = AsyncMock(return_value=volume)
+    runner.prepare_full = AsyncMock()
+
+    @async_to_sync
+    async def execute():
+        client = Mock()
+        client.full_payload = asyncio.get_running_loop().create_future()
+        client.full_payload.set_result(None)
+        driver = JobDriver(runner, client, startup_time_limit=10)
+        driver._startup_stage = AsyncMock(
+            return_value=SimpleNamespace(executor_timing=None, timeout_seconds=0.5)
+        )
+        async with asyncio.timeout(3):
+            await driver._execute()
+
+    with pytest.raises(JobError, match="Download time exceeded"):
+        execute()
+    assert (runner.input_cache.mounts, requests) == ({}, [])
