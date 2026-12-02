@@ -52,10 +52,45 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Upload docs 📑 to Github Pages
+        id: upload
         uses: actions/upload-pages-artifact@v3
         with:
           path: "./compute_horde_sdk/docs/build/html"
 
       - name: Publish docs 📑 to Github Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/github-script@v9
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        with:
+          script: |
+            // Listing artifacts by name can miss an upload that just finished.
+            const { data } = await github.request('POST /repos/{owner}/{repo}/pages/deployments', {
+              ...context.repo,
+              artifact_id: Number(process.env.ARTIFACT_ID),
+              pages_build_version: context.sha,
+              oidc_token: await core.getIDToken(),
+            })
+            core.setOutput('page_url', data.page_url)
+            core.setOutput('deployment_id', data.id ?? context.sha)
+
+      - name: Wait for GitHub Pages
+        env:
+          DEPLOYMENT_ID: ${{ steps.deployment.outputs.deployment_id }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/pages/deployments/${DEPLOYMENT_ID:?}"
+          trap 'gh api --method POST "$endpoint/cancel" || true; exit 1' INT TERM
+          deadline=$((SECONDS + 600))
+          while (( SECONDS < deadline )); do
+            if status=$(gh api "$endpoint" --jq .status); then
+              echo "Pages deployment $DEPLOYMENT_ID is $status"
+              case "$status" in
+                succeed) exit 0 ;;
+                deployment_failed|deployment_content_failed|deployment_cancelled|deployment_lost) exit 1 ;;
+              esac
+            fi
+            sleep 10
+          done
+          echo "::error::Timed out waiting for Pages deployment $DEPLOYMENT_ID"
+          gh api --method POST "$endpoint/cancel"
+          exit 1
