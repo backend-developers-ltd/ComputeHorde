@@ -74,6 +74,7 @@ The SDK allows you to:
 - **Reduce infrastructure costs** by eliminating the need for physical GPUs.
 - **Accelerate validation** by leveraging ComputeHorde’s ready-to-go GPU pool.
 - **Fallback to other clouds** like [RunPod](https://www.runpod.io/) via SkyPilot if ComputeHorde is temporarily unavailable.
+  You can rent these GPUs by the hour on Lium: https://docs.lium.io/developers/skypilot
 
 ## Scoring Mechanism
 
