@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 # from enum import pickle_by_enum_name
 import uuid
@@ -19,6 +20,7 @@ from compute_horde.fv_protocol.validator_requests import (
     V0MachineSpecsUpdate,
 )
 from compute_horde.protocol_consts import TRUSTED_MINER_FAKE_KEY
+from compute_horde_core.signature import BittensorWalletSigner, SignatureScope
 from django.utils import timezone
 
 from compute_horde_validator.validator.allowance.default import allowance
@@ -31,6 +33,7 @@ from compute_horde_validator.validator.models import (
     MinerBlacklist,
     MinerManifest,
     OrganicJob,
+    ValidatorWhitelist,
 )
 from compute_horde_validator.validator.organic_jobs.facilitator_client import (
     FacilitatorClient,
@@ -294,6 +297,46 @@ async def test_facilitator_client__job_completed(ws_server_cls):
 
             if ws_server.facilitator_error:
                 pytest.fail(f"Test failed due to: {ws_server.facilitator_error}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(databases=["default", "default_alias"], transaction=True)
+async def test_facilitator_client__external_cheated_job(miner, validator_keypair):
+    client = FacilitatorClient(get_keypair(), "ws://127.0.0.1:1233/")
+    job = await OrganicJob.objects.acreate(
+        miner=miner,
+        miner_address="127.0.0.1",
+        miner_address_ip_version=4,
+        miner_port=8080,
+        status=OrganicJob.Status.COMPLETED,
+    )
+    payload = {"job_uuid": str(job.job_uuid), "details": {"expected": "abc", "actual": "def"}}
+    signature = BittensorWalletSigner(validator_keypair).sign(json.dumps(payload, sort_keys=True))
+    signature.signature_scope = SignatureScope.FullRequest
+    message = {
+        "type": "job.cheated",
+        "message_type": "V0JobCheated",
+        "signature": signature.model_dump(),
+        **payload,
+    }
+
+    with patch(
+        "compute_horde_validator.validator.organic_jobs.facilitator_client.slash_collateral_task.delay"
+    ) as slash:
+        await client.handle_message(json.dumps(message))
+        await ValidatorWhitelist.objects.acreate(hotkey=signature.signatory)
+        await client.handle_message(json.dumps({**message, "details": {"tampered": True}}))
+        await job.arefresh_from_db()
+        assert not job.cheated
+
+        await client.handle_message(json.dumps(message))
+        await client.handle_message(json.dumps(message))
+        await job.arefresh_from_db()
+        assert job.cheated and job.cheat_reported_at is not None
+        assert (
+            await MinerBlacklist.objects.aget()
+        ).reason == MinerBlacklist.BlacklistReason.JOB_CHEATED
+        slash.assert_called_once_with(str(job.job_uuid))
 
 
 @pytest.mark.asyncio

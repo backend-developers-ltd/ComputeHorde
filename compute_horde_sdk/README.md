@@ -210,7 +210,15 @@ See [`send_hello_world_job.py`](https://github.com/backend-developers-ltd/Comput
 ### 3. **Cross-Validation**
 
 To ensure fairness and detect potential cheating, **cross-validation** should be performed on **1-2% of submitted jobs**. 
-This is done by **executing a copy** of a job on a **trusted miner** and comparing the results.
+Whitelisted validators that cross-validate results locally can report a mismatch using the hotkey that submitted the job.
+Include the required JSON details describing what failed. No trusted miner job is needed.
+
+```python
+await client.report_external_cheated_job(job_uuid, {"expected_hash": local_hash, "actual_hash": job_hash})
+```
+
+You can also **execute a copy** of a job on a **trusted miner** and compare the results.
+Compute Horde accepts only one report per original job across both methods.
 
 Flag `on_trusted_miner=True` tells [`create_job`](https://sdk.computehorde.io/master/api/client.html#compute_horde_sdk.v1.ComputeHordeClient.create_job) 
 to run the duplicate job on the **ComputeHorde validator’s trusted miner** instead of regular ComputeHorde miners.

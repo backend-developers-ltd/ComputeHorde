@@ -256,6 +256,22 @@ async def test_report_cheated_job(apiver_module, compute_horde_client, httpx_moc
 
 
 @pytest.mark.asyncio
+async def test_report_external_cheated_job(compute_horde_client, httpx_mock):
+    httpx_mock.add_response(method="POST", url=f"{TEST_FACILITATOR_URL}/api/v1/external-cheated-job/", text="ok")
+    details = [{"expected": "abc", "actual": "def"}]
+
+    response = await compute_horde_client.report_external_cheated_job(TEST_JOB_UUID, details)
+
+    request = httpx_mock.get_request()
+    assert (response, json.loads(request.content), request.headers["X-CH-Signature-Scope"]) == (
+        "ok",
+        {"job_uuid": TEST_JOB_UUID, "details": details},
+        SignatureScope.FullRequest,
+    )
+    assert_signature(request)
+
+
+@pytest.mark.asyncio
 async def test_get_jobs(apiver_module, compute_horde_client, httpx_mock):
     job1_uuid = "7b522daa-e807-4094-8d96-99b9a863f960"
     job1_status = "accepted"

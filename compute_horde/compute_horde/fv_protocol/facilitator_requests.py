@@ -1,10 +1,11 @@
+import json
 import typing
 from typing import Annotated, Literal, TypeAlias
 
 import pydantic
 from compute_horde_core.executor_class import ExecutorClass
 from compute_horde_core.output_upload import MultiUpload, OutputUpload
-from compute_horde_core.signature import SignedFields, SignedRequest
+from compute_horde_core.signature import SignatureScope, SignedFields, SignedRequest
 from compute_horde_core.streaming import StreamingDetails
 from compute_horde_core.volume import MultiVolume, Volume
 from pydantic import BaseModel, JsonValue
@@ -31,15 +32,16 @@ class V0JobCheated(SignedRequest, BaseModel, extra="forbid"):
     message_type: Literal["V0JobCheated"] = "V0JobCheated"
 
     job_uuid: str
-    trusted_job_uuid: str
+    trusted_job_uuid: str | None = None
     details: JsonValue
 
     def get_signed_payload(self) -> JsonValue:
-        return {
-            "job_uuid": self.job_uuid,
-            "trusted_job_uuid": self.trusted_job_uuid,
-            "details": self.details,
-        }
+        payload: dict[str, JsonValue] = {"job_uuid": self.job_uuid, "details": self.details}
+        if self.trusted_job_uuid is not None:
+            payload["trusted_job_uuid"] = self.trusted_job_uuid
+        if self.signature and self.signature.signature_scope == SignatureScope.FullRequest:
+            return json.dumps(payload, sort_keys=True)
+        return payload
 
 
 def to_json_array(data) -> list[JsonValue]:
