@@ -6,12 +6,16 @@ from datetime import timedelta
 from functools import cached_property
 from typing import Protocol, assert_never
 
-from compute_horde.executor_class import EXECUTOR_CLASS
+from asgiref.sync import sync_to_async
+from compute_horde.executor_class import EXECUTOR_CLASS, MAX_EXECUTOR_TIMEOUT
+from compute_horde.job_output import upload_outputs
 from compute_horde.protocol_consts import (
     TRUSTED_MINER_FAKE_KEY,
     HordeFailureReason,
+    JobFailureReason,
     JobParticipantType,
     JobRejectionReason,
+    JobStage,
 )
 from compute_horde.protocol_messages import (
     GenericError,
@@ -43,6 +47,7 @@ from django.db import IntegrityError
 from django.db.models import DateTimeField, ExpressionWrapper, F
 from django.utils import timezone
 
+from compute_horde_miner.miner import job_cache
 from compute_horde_miner.miner.executor_manager import current
 from compute_horde_miner.miner.executor_manager.base import (
     AllExecutorsBusy,
@@ -55,6 +60,7 @@ from compute_horde_miner.miner.miner_consumer.base_compute_horde_consumer import
 from compute_horde_miner.miner.miner_consumer.layer_utils import ValidatorInterfaceMixin
 from compute_horde_miner.miner.models import (
     AcceptedJob,
+    JobCacheEntry,
     Validator,
     ValidatorBlacklist,
 )
@@ -409,11 +415,23 @@ class MinerValidatorConsumer(BaseConsumer[ValidatorToMinerMessage], ValidatorInt
             validator=self.validator,
             job_uuid=msg.job_uuid,
             executor_token=executor_token,
-            initial_job_details=msg.model_dump(),
+            initial_job_details=msg.model_dump(mode="json"),
             status=AcceptedJob.Status.WAITING_FOR_EXECUTOR,
         )
-        await job.asave()
         self.pending_jobs[msg.job_uuid] = job
+        if job.job_fingerprint:
+            try:
+                hit = await sync_to_async(job_cache.pin)(job, job.job_fingerprint)
+            except Exception:
+                logger.exception("Cache lookup failed for job %s", msg.job_uuid)
+                job.cached_result_id = None
+                job.status = AcceptedJob.Status.WAITING_FOR_EXECUTOR
+            else:
+                if hit:
+                    await self.send(V0AcceptJobRequest(job_uuid=msg.job_uuid).model_dump_json())
+                    await self.send(V0ExecutorReadyRequest(job_uuid=msg.job_uuid).model_dump_json())
+                    return
+        await job.asave()
 
         # This will reserve AND start the executor.
         # Note: the timeout is only passed to the vendor executor manager for reference.
@@ -518,18 +536,73 @@ class MinerValidatorConsumer(BaseConsumer[ValidatorToMinerMessage], ValidatorInt
             await self.send(GenericError(details=error_msg).model_dump_json())
             return
 
-        if job.initial_job_details.get("volume") is not None and msg.volume is not None:
+        if (
+            not job.cached_result_id
+            and job.initial_job_details.get("volume") is not None
+            and msg.volume is not None
+        ):
             # The volume may have been already sent in the initial job request.
             error_msg = f"Received job volume twice job_uuid: {msg.job_uuid}"
             logger.error(error_msg)
             await self.send(GenericError(details=error_msg).model_dump_json())
             return
 
-        await self.send_job_request(job.executor_token, msg)
-        logger.debug(f"Passing job details to executor consumer job_uuid: {msg.job_uuid}")
         job.status = AcceptedJob.Status.RUNNING
         job.full_job_details = msg.model_dump()
         await job.asave()
+        if job.cached_result_id:
+            await self.replay(job, msg)
+            return
+        if job.job_fingerprint:
+            try:
+                await sync_to_async(job_cache.prepare)(job, msg)
+            except Exception:
+                logger.exception("Cache preparation failed for job %s", msg.job_uuid)
+        await self.send_job_request(job.executor_token, msg)
+        logger.debug(f"Passing job details to executor consumer job_uuid: {msg.job_uuid}")
+
+    async def replay(self, job: AcceptedJob, msg: V0JobRequest) -> None:
+        if not await sync_to_async(job_cache.matches, thread_sensitive=False)(job, msg):
+            await self.fail_replay(
+                job,
+                V0JobFailedRequest(
+                    job_uuid=msg.job_uuid,
+                    message="Job request does not match the initial specification",
+                    reason=JobFailureReason.UNKNOWN,
+                ),
+            )
+            return
+
+        await self._volumes_ready(V0VolumesReadyRequest(job_uuid=msg.job_uuid))
+        await self._execution_done(V0ExecutionDoneRequest(job_uuid=msg.job_uuid))
+        try:
+            entry = await JobCacheEntry.objects.aget(pk=job.cached_result_id)
+            if not await sync_to_async(job_cache.files_intact, thread_sensitive=False)(entry):
+                raise OSError("Output files changed before upload")
+            result = job_cache.response_for(entry, msg.job_uuid)
+            async with asyncio.timeout(MAX_EXECUTOR_TIMEOUT):
+                result.upload_results = await upload_outputs(
+                    job_cache.directory(entry), msg.output_upload
+                )
+        except Exception:
+            logger.exception("Upload failed for job %s", msg.job_uuid)
+            await self.fail_replay(
+                job,
+                V0JobFailedRequest(
+                    job_uuid=msg.job_uuid,
+                    message="Upload failed",
+                    stage=JobStage.RESULT_UPLOAD,
+                    reason=JobFailureReason.UPLOAD_FAILED,
+                ),
+            )
+            return
+
+        await job.finish(result)
+        await self._executor_finished(result)
+
+    async def fail_replay(self, job: AcceptedJob, failure: V0JobFailedRequest) -> None:
+        await job.fail(failure)
+        await self._job_failed(failure)
 
     async def accept_job_started_receipt(self, msg: V0InitialJobRequest) -> str | None:
         """

@@ -1,8 +1,9 @@
 import uuid
 from collections.abc import Iterable
 from enum import Enum
-from typing import Self
+from typing import Self, cast
 
+from compute_horde.protocol_messages import V0JobFailedRequest, V0JobFinishedRequest
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models
 
@@ -79,6 +80,7 @@ class AcceptedJob(models.Model):
     executor_token = models.CharField(max_length=73)
     status = models.CharField(choices=Status.choices, max_length=255)
     initial_job_details = models.JSONField(encoder=EnumEncoder)
+    cached_result_id = models.UUIDField(null=True, db_index=True)
     full_job_details = models.JSONField(encoder=EnumEncoder, null=True)
     exit_status = models.PositiveSmallIntegerField(null=True)
     stdout = models.TextField(blank=True, default="")
@@ -93,6 +95,29 @@ class AcceptedJob(models.Model):
     executor_address = models.TextField(null=True)
     artifacts = models.JSONField(encoder=EnumEncoder, null=True)
     upload_results = models.JSONField(null=True)
+
+    @property
+    def job_fingerprint(self) -> str | None:
+        if self.initial_job_details.get("streaming_details") is not None:
+            return None
+        return cast(str | None, self.initial_job_details.get("job_fingerprint"))
+
+    async def finish(self, msg: V0JobFinishedRequest) -> None:
+        self.status = self.Status.FINISHED
+        self.stderr = msg.docker_process_stderr
+        self.stdout = msg.docker_process_stdout
+        self.artifacts = msg.artifacts or {}
+        await self.asave(update_fields=["status", "stderr", "stdout", "artifacts", "updated_at"])
+
+    async def fail(self, msg: V0JobFailedRequest) -> None:
+        self.status = self.Status.FAILED
+        self.stderr = msg.docker_process_stderr or ""
+        self.stdout = msg.docker_process_stdout or ""
+        self.error_type = msg.reason
+        self.error_detail = msg.message
+        await self.asave(
+            update_fields=["status", "stderr", "stdout", "error_type", "error_detail", "updated_at"]
+        )
 
     def __str__(self):
         return (
@@ -166,3 +191,15 @@ class InputCacheFile(models.Model):
     ctime_ns = models.BigIntegerField(null=True)
     # Anonymous delivery IDs and their deadlines, updated under the file row lock.
     pending = models.JSONField(default=dict)
+
+
+class JobCacheEntry(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    source = models.OneToOneField(AcceptedJob, on_delete=models.SET_NULL, null=True)
+    # Only complete results claim a fingerprint. Concurrent attempts stage independently.
+    fingerprint = models.CharField(max_length=67, unique=True, null=True)
+    completed = models.FloatField(null=True)
+    expires = models.FloatField(db_index=True)
+    response = models.JSONField(null=True)
+    files = models.JSONField(null=True)
+    size = models.BigIntegerField(default=0)

@@ -25,7 +25,7 @@ from compute_horde_miner.miner.executor_manager._internal.base import BaseExecut
 from compute_horde_miner.miner.executor_manager.executor_port_dispenser import (
     executor_port_dispenser,
 )
-from compute_horde_miner.miner.input_cache_auth import issue_cache_token
+from compute_horde_miner.miner.input_cache_auth import issue_cache_token, issue_output_cache_token
 
 SSH_CONNECT_TIMEOUT = 15
 SSH_KEEPALIVE_INTERVAL = 30
@@ -187,6 +187,8 @@ class DockerExecutorManager(BaseExecutorManager):
             f"MINER_CACHE_TOKEN={issue_cache_token()}",
             f"EXECUTOR_CACHE_MAX_BYTES={settings.EXECUTOR_CACHE_MAX_BYTES}",
         ]
+        if output_token := await issue_output_cache_token(token):
+            env.append(f"MINER_OUTPUT_CACHE_TOKEN={output_token}")
         if settings.DEBUG_NO_GPU_MODE:
             env.append("DEBUG_NO_GPU_MODE=1")
         if settings.HF_ACCESS_TOKEN is not None:

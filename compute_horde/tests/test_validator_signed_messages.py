@@ -82,6 +82,7 @@ def message(request) -> ValidatorSignedMessage:
 
 
 INITIAL_JOB_REQUEST_CHANGES = {
+    "job_fingerprint": "v1:" + "f" * 64,
     "message_type": "V0JobRequest",
     "job_uuid": str(uuid.uuid4()),
     "executor_class": OTHER_EXECUTOR_CLASS,
