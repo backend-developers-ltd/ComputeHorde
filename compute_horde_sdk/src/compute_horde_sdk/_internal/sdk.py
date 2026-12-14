@@ -505,9 +505,22 @@ class ComputeHordeClient:
             "trusted_job_uuid": trusted_job_uuid,
             "details": details,
         }
-        signature_headers = self._get_cheated_job_headers(data)
-        response = await self._make_request("POST", "/api/v1/cheated-job/", json=data, headers=signature_headers)
-        logger.debug("Reported job %s", job_uuid)
+        return await self._report_cheated_job("/api/v1/cheated-job/", data)
+
+    async def report_external_cheated_job(self, job_uuid: str, details: pydantic.JsonValue) -> str:
+        """
+        Report a job that failed local cross-validation by the submitting validator.
+
+        :param job_uuid: The UUID of the original job.
+        :param details: JSON describing the failed cross-validation.
+        """
+        return await self._report_cheated_job(
+            "/api/v1/external-cheated-job/", {"job_uuid": job_uuid, "details": details}
+        )
+
+    async def _report_cheated_job(self, url: str, data: dict[str, pydantic.JsonValue]) -> str:
+        response = await self._make_request("POST", url, json=data, headers=self._get_cheated_job_headers(data))
+        logger.debug("Reported job %s", data["job_uuid"])
         return response
 
     async def create_job(self, job_spec: ComputeHordeJobSpec, on_trusted_miner: bool = False) -> ComputeHordeJob:

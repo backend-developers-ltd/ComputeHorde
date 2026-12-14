@@ -1,5 +1,6 @@
 import django_filters
 from compute_horde_core.output_upload import SingleFileUpload
+from compute_horde_core.signature import SignatureScope
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.db.models import QuerySet
@@ -8,7 +9,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from django_pydantic_field.rest_framework import SchemaField
 from rest_framework import mixins, routers, serializers, status, viewsets
 from rest_framework.authentication import BaseAuthentication
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -164,6 +165,16 @@ class CheatedJobReportSerializer(serializers.Serializer):
     details = serializers.JSONField(required=False, allow_null=True)
 
 
+class ExternalCheatedJobReportSerializer(serializers.Serializer):
+    job_uuid = serializers.UUIDField()
+    details = serializers.JSONField()
+
+    def validate(self, attrs):
+        if self.initial_data.keys() - self.fields.keys():
+            raise ValidationError("Only job_uuid and details are allowed.")
+        return attrs
+
+
 class JobFeedbackSerializer(serializers.ModelSerializer):
     result_correctness = serializers.FloatField(min_value=0, max_value=1)
     expected_duration = serializers.FloatField(min_value=0, required=False)
@@ -242,11 +253,7 @@ class DockerJobViewset(BaseCreateJobViewSet):
     serializer_class = DockerJobSerializer
 
 
-# should fetch job and mark it as cheated
-class CheatedJobViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
-    serializer_class = CheatedJobReportSerializer
-    permission_classes = (IsAuthenticated | RequestHasHotkey,)
-
+class BaseCheatedJobViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
     def get_authenticators(self) -> list[BaseAuthentication]:
         return super().get_authenticators() + [JWTAuthentication()]
 
@@ -256,7 +263,7 @@ class CheatedJobViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
 
         validated = serializer.validated_data
         job_uuid = validated["job_uuid"]
-        trusted_job_uuid = validated["trusted_job_uuid"]
+        trusted_job_uuid = validated.get("trusted_job_uuid")
         details = validated.get("details")
 
         if hasattr(request, "hotkey"):
@@ -273,15 +280,17 @@ class CheatedJobViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
                     data={"error": "Job not found"},
                 )
 
-            try:
-                trusted_job = Job.objects.select_for_update().get(
-                    uuid=trusted_job_uuid, on_trusted_miner=True, **owner_filter
-                )
-            except Job.DoesNotExist:
-                return Response(
-                    status=status.HTTP_404_NOT_FOUND,
-                    data={"error": "Trusted job not found"},
-                )
+            trusted_job = None
+            if trusted_job_uuid is not None:
+                try:
+                    trusted_job = Job.objects.select_for_update().get(
+                        uuid=trusted_job_uuid, on_trusted_miner=True, **owner_filter
+                    )
+                except Job.DoesNotExist:
+                    return Response(
+                        status=status.HTTP_404_NOT_FOUND,
+                        data={"error": "Trusted job not found"},
+                    )
 
             report, created = CheatedJobReport.objects.get_or_create(
                 job=job,
@@ -299,10 +308,28 @@ class CheatedJobViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
 
         job.report_cheated(
             signature=request.signature,
-            trusted_job_uuid=str(trusted_job_uuid),
+            trusted_job_uuid=str(trusted_job_uuid) if trusted_job_uuid is not None else None,
             details=details,
         )
         return Response(status=status.HTTP_201_CREATED, data={"message": "Job reported as cheated"})
+
+
+class CheatedJobViewSet(BaseCheatedJobViewSet):
+    serializer_class = CheatedJobReportSerializer
+    permission_classes = (IsAuthenticated | RequestHasHotkey,)
+
+
+class ExternalCheatedJobViewSet(BaseCheatedJobViewSet):
+    serializer_class = ExternalCheatedJobReportSerializer
+    permission_classes = (RequestHasHotkey,)
+
+    def create(self, request, *args, **kwargs):
+        require_signature(request)
+        if request.signature["signatory"] != request.hotkey:
+            raise PermissionDenied("The report must be signed by the authenticated hotkey.")
+        if request.signature["signature_scope"] != SignatureScope.FullRequest:
+            raise ValidationError("The signature must cover the full report.")
+        return super().create(request, *args, **kwargs)
 
 
 class JobFeedbackViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -348,3 +375,4 @@ router.register(r"jobs", JobViewSet)
 router.register(r"job-docker", DockerJobViewset, basename="job_docker")
 router.register(r"jobs/(?P<job_uuid>[^/.]+)/feedback", JobFeedbackViewSet, basename="job_feedback")
 router.register(r"cheated-job", CheatedJobViewSet, basename="cheated_job")
+router.register(r"external-cheated-job", ExternalCheatedJobViewSet, basename="external_cheated_job")

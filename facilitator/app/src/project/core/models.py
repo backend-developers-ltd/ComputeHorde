@@ -28,6 +28,7 @@ from django.urls import reverse
 from django.utils.timezone import now
 from django_prometheus.models import ExportModelOperationsMixin
 from django_pydantic_field import SchemaField
+from pydantic import JsonValue
 from structlog import get_logger
 from structlog.contextvars import bound_contextvars
 
@@ -216,7 +217,7 @@ class Job(ExportModelOperationsMixin("job"), models.Model):
         self,
         signature: Signature,
         trusted_job_uuid: str | None,
-        details: dict | None = None,
+        details: JsonValue = None,
     ) -> None:
         """Notify validator that the job was cheated."""
         payload = V0JobCheated(
@@ -224,7 +225,7 @@ class Job(ExportModelOperationsMixin("job"), models.Model):
             signature=signature,
             trusted_job_uuid=trusted_job_uuid,
             details=details,
-        ).model_dump(exclude_none=True)
+        ).model_dump(exclude={"trusted_job_uuid"} if trusted_job_uuid is None else set())
         log.debug("sending cheated report", payload=payload)
         self.send_to_validator(payload)
 
@@ -321,6 +322,7 @@ class CheatedJobReport(models.Model):
     trusted_job = models.ForeignKey(
         Job,
         on_delete=models.PROTECT,
+        null=True,
         related_name="cheat_reports_against",
         help_text="The trusted job this cheat report is filed against",
     )

@@ -2,13 +2,15 @@ import json
 import time
 from datetime import UTC, datetime
 from http import HTTPStatus
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import jwt
 import pytest
 from bittensor_wallet import Wallet
+from compute_horde.fv_protocol.facilitator_requests import V0JobCheated
 from compute_horde.protocol_messages import V0JobRequest
 from compute_horde_core.executor_class import ExecutorClass
+from compute_horde_core.signature import BittensorWalletSigner, SignatureScope, signature_to_headers, verify_signature
 from compute_horde_sdk.v1 import HTTPInputVolume
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -474,6 +476,91 @@ def test_cheated_job_viewset(authenticated_api_client, job_docker, trusted_job_d
     )
     assert response.status_code == 404
     assert response.data == {"error": "Job not found"}
+
+
+@pytest.fixture
+def hotkey_api_client(api_client, wallet, whitelisted_hotkey):
+    token = get_auth_token(api_client, wallet)
+    api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+    return api_client
+
+
+def report_headers(keypair, payload):
+    signature = BittensorWalletSigner(keypair).sign(json.dumps(payload, sort_keys=True))
+    return signature_to_headers(signature, SignatureScope.FullRequest)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("external_first", [True, False])
+def test_cheated_job_reports_share_one_report(
+    hotkey_api_client, wallet, job_with_hotkey, trusted_job_docker, external_first
+):
+    trusted_job_docker.user = None
+    trusted_job_docker.hotkey = job_with_hotkey.hotkey
+    trusted_job_docker.save()
+    original = {"job_uuid": str(job_with_hotkey.uuid)}
+    reports = [
+        ("/api/v1/external-cheated-job/", {**original, "details": [{"expected": 1, "actual": 2}]}),
+        ("/api/v1/cheated-job/", {**original, "trusted_job_uuid": str(trusted_job_docker.uuid), "details": None}),
+    ]
+    if not external_first:
+        reports.reverse()
+
+    with patch.object(Job, "send_to_validator", autospec=True) as send:
+        responses = [
+            hotkey_api_client.post(url, payload, headers=report_headers(wallet.hotkey, payload))
+            for url, payload in reports
+        ]
+    assert [(r.status_code, r.data) for r in responses] == [
+        (201, {"message": "Job reported as cheated"}),
+        (400, {"error": "Cheat report already exists for this job"}),
+    ]
+
+    first_payload = reports[0][1]
+    report = CheatedJobReport.objects.get()
+    assert (report.job, report.job.cheated, report.trusted_job, report.details) == (
+        job_with_hotkey,
+        True,
+        None if external_first else trusted_job_docker,
+        first_payload["details"],
+    )
+    send.assert_called_once_with(
+        job_with_hotkey,
+        {"type": "job.cheated", "message_type": "V0JobCheated", "signature": ANY, **first_payload},
+    )
+    request = V0JobCheated.model_validate(send.call_args.args[1])
+    verify_signature(request.get_signed_payload(), request.signature)
+
+
+@pytest.mark.django_db
+def test_external_cheated_job_requires_signed_verdict_from_owner(hotkey_api_client, wallet, keypair, job_with_hotkey):
+    url = "/api/v1/external-cheated-job/"
+    payload = {"job_uuid": str(job_with_hotkey.uuid), "details": {"reason": "mismatch"}}
+    assert hotkey_api_client.post(url, payload).status_code == 400
+    assert hotkey_api_client.post(url, payload, headers=report_headers(keypair, payload)).status_code == 403
+
+    job_with_hotkey.hotkey = keypair.ss58_address
+    job_with_hotkey.save()
+    response = hotkey_api_client.post(url, payload, headers=report_headers(wallet.hotkey, payload))
+    assert (response.status_code, response.data) == (404, {"error": "Job not found"})
+    assert not CheatedJobReport.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("endpoint", "fields"),
+    [
+        ("external-cheated-job", {}),
+        ("external-cheated-job", {"details": None}),
+        ("external-cheated-job", {"details": {}, "trusted_job_uuid": None}),
+        ("cheated-job", {"details": {}}),
+    ],
+)
+def test_cheated_job_report_required_fields(hotkey_api_client, wallet, job_with_hotkey, endpoint, fields):
+    payload = {"job_uuid": str(job_with_hotkey.uuid), **fields}
+    response = hotkey_api_client.post(f"/api/v1/{endpoint}/", payload, headers=report_headers(wallet.hotkey, payload))
+    assert response.status_code == 400
+    assert not CheatedJobReport.objects.exists()
 
 
 @pytest.mark.django_db
