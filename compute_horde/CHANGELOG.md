@@ -2,6 +2,14 @@
 
 <!-- towncrier release notes start -->
 
+## [0.0.32](https://github.com/backend-developers-ltd/ComputeHorde/releases/tag/library-v0.0.32) - 2026-12-14
+
+### Added
+
+- Added job fingerprints to initial job requests so miners can reuse cached results for matching jobs.
+- Added support for external cheating reports by making `trusted_job_uuid` optional in `V0JobCheated` and supporting full-request signatures.
+
+
 ## [0.0.31](https://github.com/backend-developers-ltd/ComputeHorde/releases/tag/library-v0.0.31) - 2026-11-24
 
 ### Added

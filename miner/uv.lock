@@ -660,7 +660,7 @@ wheels = [
 
 [[package]]
 name = "compute-horde"
-version = "0.0.31"
+version = "0.0.32"
 source = { editable = "../compute_horde" }
 dependencies = [
     { name = "aiohttp" },
@@ -726,7 +726,7 @@ type-check = [
 
 [[package]]
 name = "compute-horde-sdk"
-version = "0.0.23"
+version = "0.0.24"
 source = { editable = "../compute_horde_sdk" }
 dependencies = [
     { name = "aiohttp" },

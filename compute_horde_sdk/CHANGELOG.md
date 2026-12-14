@@ -9,6 +9,13 @@ upcoming release can be found in [changelog.d](changelog.d).
 
 <!-- towncrier release notes start -->
 
+## [0.0.24](https://github.com/backend-developers-ltd/compute-horde-sdk/releases/tag/v0.0.24) - 2026-12-14
+
+### Added
+
+- Added `ComputeHordeClient.report_external_cheated_job()` so whitelisted validators can report locally verified mismatches without running a job on a trusted miner.
+
+
 ## [0.0.23](https://github.com/backend-developers-ltd/compute-horde-sdk/releases/tag/v0.0.23) - 2026-11-24
 
 ### Added
