@@ -21,6 +21,7 @@ from compute_horde.utils import MachineSpecs, Timer
 from django.conf import settings
 
 from compute_horde_executor.executor.job_runner import BaseJobRunner
+from compute_horde_executor.executor.miner_cache import cache_outputs
 from compute_horde_executor.executor.miner_client import (
     MinerClient,
 )
@@ -131,6 +132,20 @@ class JobDriver:
             raise JobError("Upload time exceeded", JobFailureReason.TIMEOUT) from e
 
         logger.debug(f"Finished with {self.time_left:.2f}s time left")
+        # The optional copy cannot consume the job's upload deadline or change its result.
+        request = self.runner.full_job_request
+        if settings.MINER_OUTPUT_CACHE_TOKEN and request and request.output_upload:
+            try:
+                await cache_outputs(
+                    settings.MINER_ADDRESS,
+                    settings.MINER_OUTPUT_CACHE_TOKEN,
+                    self.runner.output_volume_mount_dir,
+                    request.output_upload,
+                )
+            except Exception:
+                logger.warning(
+                    "Output cache transfer failed for job %s", request.job_uuid, exc_info=True
+                )
 
     def _set_deadline(self, seconds: float, reason: str):
         self.deadline.set_timeout(seconds)

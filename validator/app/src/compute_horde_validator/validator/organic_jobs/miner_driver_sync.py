@@ -27,6 +27,7 @@ from compute_horde.fv_protocol.validator_requests import (
     StreamingServerDetails,
 )
 from compute_horde.job_errors import HordeError
+from compute_horde.job_fingerprint import job_fingerprint
 from compute_horde.protocol_consts import (
     TRUSTED_MINER_FAKE_KEY,
     HordeFailureReason,
@@ -799,10 +800,11 @@ class SyncOrganicJobDriver:
             job_started_receipt_signature=receipt_signature,
             streaming_details=self.request.streaming_details,
             executor_timing=executor_timing,
-        ).signed(self.my_keypair)
+        )
+        msg.job_fingerprint = job_fingerprint(msg, self._job_request())
 
         try:
-            self.miner_client.send(msg)
+            self.miner_client.send(msg.signed(self.my_keypair))
         except Exception as exc:
             return self._handle_horde_failure(
                 comment=f"Failed to send initial job request: {exc}",
@@ -917,13 +919,11 @@ class SyncOrganicJobDriver:
         )
         return DriverState.PREPARE_VOLUMES
 
-    def _prepare_volumes(self) -> DriverState:
-        assert self._state == DriverState.PREPARE_VOLUMES
-
+    def _job_request(self) -> V0JobRequest:
         has_gpu = EXECUTOR_CLASS[self.request.executor_class].has_gpu
         docker_run_options_preset: DockerRunOptionsPreset = "nvidia_all" if has_gpu else "none"
 
-        msg = V0JobRequest(
+        return V0JobRequest(
             job_uuid=str(self.job.job_uuid),
             executor_class=self.request.executor_class,
             docker_image=self.request.docker_image,
@@ -933,8 +933,11 @@ class SyncOrganicJobDriver:
             volume=None,  # already sent in V0InitialJobRequest
             output_upload=self.request.output_upload,
             artifacts_dir=self.request.artifacts_dir,
-        ).signed(self.my_keypair)
+        )
 
+    def _prepare_volumes(self) -> DriverState:
+        assert self._state == DriverState.PREPARE_VOLUMES
+        msg = self._job_request().signed(self.my_keypair)
         try:
             self.miner_client.send(msg)
         except Exception as exc:

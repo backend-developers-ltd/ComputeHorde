@@ -28,8 +28,16 @@ docker run --runtime=nvidia --gpus all backenddevelopersltd/compute-horde-job:v0
 If everything works fine, you should see `mQNJTt` and nothing else in stdout (some warnings in stderr) 
 are negligible.
 
-The HTTP service and Celery worker share the host directory `~/.cache/horde/miner` for cached HTTP inputs.
-Set `MINER_CACHE_MAX_BYTES` to change the five-minute cleanup target (20 GiB by default).
+The HTTP service and Celery worker share `~/.cache/horde/miner`. Cached HTTP inputs live in
+`inputs/` and completed job outputs live in `outputs/`. Every five minutes, cleanup removes
+expired entries and evicts entries closest to expiry until their combined size fits
+`MINER_CACHE_MAX_BYTES` (20 GiB by default). The executor's local input budget is separate.
+
+Non-streaming jobs with the same execution specification, input identities and output
+selection can reuse results across users. An HTTP input's cache key, or its entire URL
+when no key is set, must change when the input changes. Set `MINER_JOB_CACHE_TTL_SECONDS`
+to control how long results live after completion (default 14400 seconds, or four hours).
+Replays and input TTLs do not extend that lifetime.
 
 Put your miner configuration into `.env` file (see [.env.template](.env.template) for reference)
 

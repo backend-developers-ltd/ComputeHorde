@@ -23,6 +23,7 @@ async def fake_executor(token, streaming=False):
     response = await communicator.receive_json_from(timeout=WEBSOCKET_TIMEOUT)
     assert response == {
         "message_type": "V0InitialJobRequest",
+        "job_fingerprint": None,
         "job_uuid": fake_executor.job_uuid,
         "executor_class": DEFAULT_EXECUTOR_CLASS,
         "docker_image": "it's teeeeests",

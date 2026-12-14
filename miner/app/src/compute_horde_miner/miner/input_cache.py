@@ -1,5 +1,6 @@
 import logging
 import os
+from datetime import timedelta
 from pathlib import Path
 from time import time
 from uuid import uuid4
@@ -9,17 +10,25 @@ from compute_horde.executor_class import MAX_EXECUTOR_TIMEOUT
 from compute_horde_core.input_cache import expires_at, is_fresh, key_digest
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 
-from .models import InputCacheFile
+from . import job_cache
+from .models import AcceptedJob, InputCacheFile, JobCacheEntry
 
 logger = logging.getLogger(__name__)
 
-CACHE_DIR = Path.home() / ".cache/horde/miner"
+CACHE_DIR = settings.MINER_CACHE_ROOT / "inputs"
 PREPARING = (InputCacheFile.State.QUEUED, InputCacheFile.State.FILLING)
 
 
 def file_path(entry: InputCacheFile) -> Path:
-    return CACHE_DIR / entry.id.hex
+    path = CACHE_DIR / entry.id.hex
+    if entry.state == InputCacheFile.State.READY and not path.exists():
+        # Older generations stay at the cache root until they expire.
+        legacy = CACHE_DIR.parent / entry.id.hex
+        if legacy.exists():
+            return legacy
+    return path
 
 
 def intact(entry: InputCacheFile) -> bool:
@@ -106,7 +115,7 @@ def fill(entry_id: str, url: str, ttl: int) -> None:
 def sweep() -> None:
     now = time()
     used = 0
-    candidates = []
+    candidates: list[InputCacheFile | JobCacheEntry] = []
     for entry in InputCacheFile.objects.select_for_update().order_by("expires", "id"):
         if preparing(entry):
             continue
@@ -121,9 +130,32 @@ def sweep() -> None:
         path.unlink(missing_ok=True)
         entry.delete()
 
-    for entry in candidates:
+    # Lock generations before reading their pins, just as admission does.
+    results = list(
+        JobCacheEntry.objects.select_for_update(skip_locked=True).defer("response").order_by("id")
+    )
+    pinned = set(
+        AcceptedJob.objects.filter(
+            cached_result_id__isnull=False,
+            status__in=[AcceptedJob.Status.WAITING_FOR_PAYLOAD, AcceptedJob.Status.RUNNING],
+            updated_at__gte=timezone.now() - timedelta(seconds=MAX_EXECUTOR_TIMEOUT),
+        ).values_list("cached_result_id", flat=True)
+    )
+    for result in results:
+        if result.id in pinned or (result.fingerprint is None and now < result.expires):
+            used += result.size
+        elif now >= result.expires or not job_cache.files_intact(result):
+            job_cache.remove(result)
+        else:
+            used += result.size
+            candidates.append(result)
+
+    for candidate in sorted(candidates, key=lambda item: item.expires or 0):
         if used <= settings.MINER_CACHE_MAX_BYTES:
             break
-        file_path(entry).unlink(missing_ok=True)
-        used -= entry.size
-        entry.delete()
+        used -= candidate.size
+        if isinstance(candidate, JobCacheEntry):
+            job_cache.remove(candidate)
+        else:
+            file_path(candidate).unlink(missing_ok=True)
+            candidate.delete()

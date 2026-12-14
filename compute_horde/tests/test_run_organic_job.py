@@ -7,6 +7,7 @@ from freezegun import freeze_time
 from pydantic import TypeAdapter
 
 from compute_horde.executor_class import EXECUTOR_CLASS, ExecutorClassSpec
+from compute_horde.job_fingerprint import job_fingerprint
 from compute_horde.miner_client.organic import (
     MinerConnectionFailed,
     MinerRejectedJob,
@@ -108,6 +109,8 @@ async def test_run_organic_job__success(keypair, successful_job_flow):
         V0JobFinishedReceiptRequest,
     ]
     _, initial_job_request, _, job_request, _ = mock_transport.sent_models
+    assert initial_job_request.job_fingerprint is not None
+    assert initial_job_request.job_fingerprint == job_fingerprint(initial_job_request, job_request)
     assert initial_job_request.is_signed_by(keypair.ss58_address)
     assert job_request == V0JobRequest(
         job_uuid=JOB_UUID,
@@ -215,6 +218,7 @@ async def test_run_organic_job_streaming__success(keypair):
         (m for m in mock_transport.sent_models if isinstance(m, V0InitialJobRequest)), None
     )
     assert initial_job_request is not None, "Initial job request was not sent"
+    assert initial_job_request.job_fingerprint is None
     assert initial_job_request.streaming_details is not None, (
         "Streaming details not sent in initial job request"
     )
