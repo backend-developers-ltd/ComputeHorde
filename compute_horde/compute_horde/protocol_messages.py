@@ -126,6 +126,7 @@ class V0InitialJobRequest(ValidatorSignedMessage):
 
     message_type: Literal["V0InitialJobRequest"] = "V0InitialJobRequest"
     job_uuid: str
+    job_fingerprint: str | None = None
     executor_class: ExecutorClass
     docker_image: str | None = None
     timeout_seconds: int | None = None  # Deprecated - use executor_timing instead

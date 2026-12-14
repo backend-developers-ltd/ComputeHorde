@@ -8,6 +8,7 @@ from functools import cached_property
 from typing import assert_never
 
 import bittensor
+from asgiref.sync import sync_to_async
 from compute_horde_core.executor_class import ExecutorClass
 from compute_horde_core.output_upload import OutputUpload
 from compute_horde_core.streaming import StreamingDetails
@@ -17,6 +18,7 @@ from pydantic import TypeAdapter
 from compute_horde.base.docker import DockerRunOptionsPreset
 from compute_horde.executor_class import EXECUTOR_CLASS
 from compute_horde.job_errors import HordeError
+from compute_horde.job_fingerprint import job_fingerprint
 from compute_horde.miner_client.base import (
     AbstractMinerClient,
     ErrorCallback,
@@ -459,27 +461,29 @@ class OrganicMinerClient(AbstractMinerClient[MinerToValidatorMessage, ValidatorT
         receipt_payload: JobStartedReceiptPayload,
         receipt_signature: str,
     ) -> None:
-        await self.send_model(
-            V0InitialJobRequest(
-                job_uuid=job_details.job_uuid,
-                executor_class=job_details.executor_class,
-                docker_image=job_details.docker_image,
-                volume=job_details.volume,
-                job_started_receipt_payload=receipt_payload,
-                job_started_receipt_signature=receipt_signature,
-                timeout_seconds=job_details.total_job_timeout,
-                executor_timing=V0InitialJobRequest.ExecutorTimingDetails(
-                    allowed_leeway=job_details.job_timing.allowed_leeway,
-                    download_time_limit=job_details.job_timing.download_time_limit,
-                    execution_time_limit=job_details.job_timing.execution_time_limit,
-                    upload_time_limit=job_details.job_timing.upload_time_limit,
-                    streaming_start_time_limit=job_details.job_timing.streaming_start_time_limit,
-                )
-                if job_details.job_timing is not None
-                else None,
-                streaming_details=job_details.streaming_details,
-            ).signed(self.my_keypair),
+        initial = V0InitialJobRequest(
+            job_uuid=job_details.job_uuid,
+            executor_class=job_details.executor_class,
+            docker_image=job_details.docker_image,
+            volume=job_details.volume,
+            job_started_receipt_payload=receipt_payload,
+            job_started_receipt_signature=receipt_signature,
+            timeout_seconds=job_details.total_job_timeout,
+            executor_timing=V0InitialJobRequest.ExecutorTimingDetails(
+                allowed_leeway=job_details.job_timing.allowed_leeway,
+                download_time_limit=job_details.job_timing.download_time_limit,
+                execution_time_limit=job_details.job_timing.execution_time_limit,
+                upload_time_limit=job_details.job_timing.upload_time_limit,
+                streaming_start_time_limit=job_details.job_timing.streaming_start_time_limit,
+            )
+            if job_details.job_timing is not None
+            else None,
+            streaming_details=job_details.streaming_details,
         )
+        initial.job_fingerprint = await sync_to_async(job_fingerprint, thread_sensitive=False)(
+            initial, job_details.job_request()
+        )
+        await self.send_model(initial.signed(self.my_keypair))
 
     async def send_model(
         self, model: ValidatorToMinerMessage, error_event_callback: ErrorCallback | None = None
@@ -523,6 +527,18 @@ class OrganicJobDetails:
     streaming_details: StreamingDetails | None = None
     allowance_blocks: list[int] = field(default_factory=list)
     allowance_job_value: int = 0
+
+    def job_request(self) -> V0JobRequest:
+        return V0JobRequest(
+            job_uuid=self.job_uuid,
+            executor_class=self.executor_class,
+            docker_image=self.docker_image,
+            docker_run_options_preset=self.docker_run_options_preset,
+            docker_run_cmd=self.docker_run_cmd,
+            env=self.env,
+            output_upload=self.output,
+            artifacts_dir=self.artifacts_dir,
+        )
 
 
 async def execute_organic_job_on_miner(
@@ -616,19 +632,7 @@ async def execute_organic_job_on_miner(
                 )
                 deadline = Timer(job_details.total_job_timeout)
 
-            await client.send_model(
-                V0JobRequest(
-                    job_uuid=job_details.job_uuid,
-                    executor_class=job_details.executor_class,
-                    docker_image=job_details.docker_image,
-                    docker_run_options_preset=job_details.docker_run_options_preset,
-                    docker_run_cmd=job_details.docker_run_cmd,
-                    env=job_details.env,
-                    volume=None,  # Was sent in the initial request
-                    output_upload=job_details.output,
-                    artifacts_dir=job_details.artifacts_dir,
-                ).signed(client.my_keypair)
-            )
+            await client.send_model(job_details.job_request().signed(client.my_keypair))
 
             ## STAGE: Volume download
             try:

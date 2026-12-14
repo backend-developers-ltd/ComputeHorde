@@ -9,6 +9,7 @@ import websockets
 from compute_horde.executor_class import DEFAULT_EXECUTOR_CLASS
 from compute_horde.fv_protocol.facilitator_requests import OrganicJobRequest
 from compute_horde.fv_protocol.validator_requests import JobStatusUpdate
+from compute_horde.job_fingerprint import job_fingerprint
 from compute_horde.protocol_consts import HordeFailureReason, JobParticipantType, JobStatus
 from compute_horde.protocol_messages import (
     GenericError,
@@ -410,6 +411,7 @@ def test_sync_miner_driver_signs_job_requests(settings):
     [full_job_request] = miner_client.query_sent_models(model_class=V0JobRequest)
     assert initial_job_request.model_dump(mode="json") == {
         "message_type": "V0InitialJobRequest",
+        "job_fingerprint": job_fingerprint(initial_job_request, full_job_request),
         "job_uuid": job_uuid,
         "executor_class": DEFAULT_EXECUTOR_CLASS,
         "docker_image": "nvidia",
@@ -436,6 +438,7 @@ def test_sync_miner_driver_signs_job_requests(settings):
         },
         "validator_signature": mock.ANY,
     }
+    assert initial_job_request.job_fingerprint is not None
     assert initial_job_request.is_signed_by(my_keypair.ss58_address)
     assert full_job_request.model_dump(mode="json") == {
         "message_type": "V0JobRequest",

@@ -1,9 +1,13 @@
 import base64
+import io
+import json
 import logging
 import os
 import shutil
 import stat
 import uuid
+import zipfile
+from unittest.mock import AsyncMock
 
 import pytest
 from asgiref.sync import async_to_sync
@@ -14,6 +18,7 @@ from compute_horde_core import untrusted_files
 from compute_horde_core.output_upload import SingleFilePutUpload
 
 from compute_horde_executor.executor import job_runner
+from compute_horde_executor.executor.job_driver import JobDriver
 from compute_horde_executor.executor.job_runner import MAX_ARTIFACT_SIZE, DefaultJobRunner
 from compute_horde_executor.executor.miner_client import ExecutionResult, JobResult
 
@@ -263,3 +268,44 @@ def test_upload_results_does_not_follow_symlink_in_output_dir(
 
     assert exc_info.value.reason == JobFailureReason.UPLOAD_FAILED
     assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize("token", ["", "per-job-token"])
+def test_optional_cache_copy_does_not_change_success(runner, settings, httpx_mock, token):
+    settings.MINER_ADDRESS = "wss://miner"
+    settings.MINER_OUTPUT_CACHE_TOKEN = token
+    output = runner.output_volume_mount_dir
+    (output / "selected").write_bytes(b"selected bytes")
+    (output / "unrequested").write_bytes(b"private")
+    upload = SingleFilePutUpload(relative_path="selected", url="https://delivery/upload")
+    runner.full_job_request.output_upload = upload
+    httpx_mock.add_response(url=upload.url, text="delivered")
+    if token:
+        httpx_mock.add_response(url="https://miner/v1/output-cache/files", status_code=503)
+
+    client = AsyncMock()
+    driver = JobDriver(runner, client, startup_time_limit=10)
+    driver._startup_stage = AsyncMock(return_value=runner.initial_job_request)
+    driver._download_stage = AsyncMock()
+    driver._execution_stage = AsyncMock()
+    async_to_sync(driver._execute)()
+
+    client.send_result.assert_awaited_once()
+    [sent] = client.send_result.await_args.args
+    assert (sent.stdout, sent.stderr, json.loads(sent.upload_results["selected"])["body"]) == (
+        "job stdout",
+        "job stderr",
+        "delivered",
+    )
+    delivery, *copies = httpx_mock.get_requests()
+    assert (delivery.content, len(copies)) == (b"selected bytes", int(bool(token)))
+    if token:
+        [copy] = copies
+        with zipfile.ZipFile(io.BytesIO(copy.content)) as archive:
+            assert (
+                copy.headers["Authorization"],
+                {name: archive.read(name) for name in archive.namelist()},
+            ) == (
+                f"Bearer {token}",
+                {"selected": b"selected bytes"},
+            )

@@ -18,6 +18,7 @@ import aiodocker
 from asgiref.sync import sync_to_async
 from compute_horde.base.docker import DockerRunOptionsPreset
 from compute_horde.job_errors import HordeError, JobError
+from compute_horde.job_output import upload_outputs
 from compute_horde.protocol_consts import JobFailureReason
 from compute_horde.protocol_messages import V0InitialJobRequest, V0JobRequest
 from compute_horde_core.certificate import (
@@ -27,7 +28,7 @@ from compute_horde_core.certificate import (
     save_public_key,
     start_nginx,
 )
-from compute_horde_core.output_upload import OutputUploader, OutputUploadFailed
+from compute_horde_core.output_upload import OutputUploadFailed
 from compute_horde_core.untrusted_files import (
     FileTooLarge,
     UntrustedFileRejected,
@@ -364,19 +365,14 @@ class BaseJobRunner(ABC):
 
         artifacts = self.collect_artifacts()
 
-        upload_results = {}
-
-        # upload the output if requested
-        if self.full_job_request.output_upload:
-            try:
-                output_uploader = OutputUploader.for_upload_output(
-                    self.full_job_request.output_upload
-                )
-                output_uploader.max_size_bytes = settings.OUTPUT_ZIP_UPLOAD_MAX_SIZE_BYTES
-                upload_results = await output_uploader.upload(self.output_volume_mount_dir)
-            except OutputUploadFailed as ex:
-                # TODO(error propagation): add some context
-                raise JobError("Upload failed", JobFailureReason.UPLOAD_FAILED) from ex
+        try:
+            upload_results = await upload_outputs(
+                self.output_volume_mount_dir,
+                self.full_job_request.output_upload,
+                settings.OUTPUT_ZIP_UPLOAD_MAX_SIZE_BYTES,
+            )
+        except OutputUploadFailed as ex:
+            raise JobError("Upload failed", JobFailureReason.UPLOAD_FAILED) from ex
 
         return JobResult(
             exit_status=self.execution_result.return_code,
@@ -384,9 +380,7 @@ class BaseJobRunner(ABC):
             stdout=stdout,
             stderr=stderr,
             artifacts=artifacts,
-            upload_results=(
-                {key: json.dumps(value.dict()) for key, value in upload_results.items()}
-            ),
+            upload_results=upload_results,
         )
 
     def save_output_streams(self) -> None:

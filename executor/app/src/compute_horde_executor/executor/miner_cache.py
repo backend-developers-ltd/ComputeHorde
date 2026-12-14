@@ -1,17 +1,59 @@
 import asyncio
-from typing import BinaryIO
+import os
+import shutil
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import IO, BinaryIO
 
 import httpx
+from asgiref.sync import sync_to_async
+from compute_horde.job_output import output_selection
+from compute_horde_core.output_upload import OutputUpload
+from compute_horde_core.untrusted_files import open_directory, open_regular_file, walk_regular_files
 from compute_horde_core.volume import SingleFileVolume, VolumeDownloadFailed
+
+
+def cache_endpoint(miner_address: str, path: str) -> httpx.URL:
+    address = httpx.URL(miner_address)
+    return address.copy_with(
+        scheme={"ws": "http", "wss": "https"}.get(address.scheme, address.scheme), path=path
+    )
+
+
+def pack_outputs(directory: Path, upload: OutputUpload, target: IO[bytes]) -> None:
+    selection = output_selection(upload)
+    with open_directory(directory) as root, zipfile.ZipFile(target, "w") as archive:
+        # A remaining-files archive plus the individual uploads covers the whole tree.
+        paths = walk_regular_files(root) if selection.archive else sorted(set(selection.paths))
+        for path in paths:
+            with (
+                open_regular_file(root, path) as file,
+                os.fdopen(file.fd, "rb", closefd=False) as source,
+                archive.open(path, "w", force_zip64=True) as dest,
+            ):
+                shutil.copyfileobj(source, dest)
+    target.seek(0)
+
+
+async def cache_outputs(
+    miner_address: str, token: str, directory: Path, upload: OutputUpload
+) -> None:
+    endpoint = cache_endpoint(miner_address, "/v1/output-cache/files")
+    with tempfile.TemporaryFile() as outputs:
+        await sync_to_async(pack_outputs, thread_sensitive=False)(directory, upload, outputs)
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.post(
+                endpoint,
+                headers={"Authorization": f"Bearer {token}"},
+                files={"outputs": ("outputs.zip", outputs, "application/zip")},
+            )
+            response.raise_for_status()
 
 
 class MinerCache:
     def __init__(self, miner_address: str, token: str):
-        address = httpx.URL(miner_address)
-        self.endpoint = address.copy_with(
-            scheme={"ws": "http", "wss": "https"}.get(address.scheme, address.scheme),
-            path="/v1/input-cache/files",
-        )
+        self.endpoint = cache_endpoint(miner_address, "/v1/input-cache/files")
         self.token = token
 
     @staticmethod

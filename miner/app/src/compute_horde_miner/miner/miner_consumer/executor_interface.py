@@ -2,6 +2,7 @@ import logging
 from functools import cached_property
 from typing import assert_never
 
+from asgiref.sync import sync_to_async
 from compute_horde.protocol_consts import (
     HordeFailureReason,
     JobFailureReason,
@@ -26,6 +27,7 @@ from compute_horde.protocol_messages import (
 )
 from pydantic import TypeAdapter
 
+from compute_horde_miner.miner import job_cache
 from compute_horde_miner.miner.miner_consumer.base_compute_horde_consumer import (
     BaseConsumer,
     log_errors_explicitly,
@@ -101,6 +103,11 @@ class MinerExecutorConsumer(BaseConsumer[ExecutorToMinerMessage], ExecutorInterf
         return TypeAdapter(ExecutorToMinerMessage).validate_json(raw_msg)
 
     async def handle(self, msg: ExecutorToMinerMessage) -> None:
+        if isinstance(
+            msg, V0JobFailedRequest | V0HordeFailedRequest | V0ExecutorFailedRequest | GenericError
+        ):
+            await self.discard_outputs()
+
         if isinstance(msg, V0ExecutorReadyRequest):
             self.job.status = AcceptedJob.Status.WAITING_FOR_PAYLOAD
             await self.job.asave()
@@ -152,11 +159,13 @@ class MinerExecutorConsumer(BaseConsumer[ExecutorToMinerMessage], ExecutorInterf
             return
 
         if isinstance(msg, V0JobFinishedRequest):
-            self.job.status = AcceptedJob.Status.FINISHED
-            self.job.stderr = msg.docker_process_stderr
-            self.job.stdout = msg.docker_process_stdout
-            self.job.artifacts = msg.artifacts or {}
-            await self.job.asave()
+            await self.job.finish(msg)
+            if self.job.job_fingerprint:
+                try:
+                    await sync_to_async(job_cache.complete)(self.job, msg)
+                except Exception:
+                    logger.exception("Could not cache result for job %s", msg.job_uuid)
+                    await self.discard_outputs()
             await self.send_executor_finished(self.executor_token, msg)
             return
 
@@ -165,12 +174,7 @@ class MinerExecutorConsumer(BaseConsumer[ExecutorToMinerMessage], ExecutorInterf
             return
 
         if isinstance(msg, V0JobFailedRequest):
-            self.job.status = AcceptedJob.Status.FAILED
-            self.job.stderr = msg.docker_process_stderr or ""
-            self.job.stdout = msg.docker_process_stdout or ""
-            self.job.error_type = msg.reason
-            self.job.error_detail = msg.message
-            await self.job.asave()
+            await self.job.fail(msg)
             await self.send_job_failed(self.executor_token, msg)
             return
 
@@ -200,8 +204,17 @@ class MinerExecutorConsumer(BaseConsumer[ExecutorToMinerMessage], ExecutorInterf
     async def _miner_job_request(self, msg: V0JobRequest) -> None:
         await self.send(msg.model_dump_json())
 
+    async def discard_outputs(self) -> None:
+        if self.job.job_fingerprint:
+            try:
+                await sync_to_async(job_cache.discard)(self.job)
+            except Exception:
+                logger.exception("Could not discard outputs for job %s", self.job.job_uuid)
+
     async def disconnect(self, close_code) -> None:
         logger.info(f"Executor {self.executor_token} disconnected with code {close_code}")
+        if self._maybe_job:
+            await self.discard_outputs()
 
         # Check if we have a job and it's still running.
         if self._maybe_job and AcceptedJob.Status(self._maybe_job.status).is_active():
@@ -215,7 +228,6 @@ class MinerExecutorConsumer(BaseConsumer[ExecutorToMinerMessage], ExecutorInterf
                 f"Executor disconnected while job was running (code: {close_code})"
             )
             await self._maybe_job.asave()
-
             failure_msg = V0HordeFailedRequest(
                 job_uuid=str(self._maybe_job.job_uuid),
                 reported_by=JobParticipantType.MINER,
