@@ -82,7 +82,10 @@ def _get_collateral_exception_from_web3(e: Web3RPCError):
 
 class Collateral(CollateralBase):
     def list_miners_with_sufficient_collateral(self, min_amount_wei: int) -> list[MinerCollateral]:
-        miners = Miner.objects.filter(collateral_wei__gte=Decimal(min_amount_wei))
+        miners = Miner.objects.filter(
+            collateral_wei__gte=Decimal(min_amount_wei),
+            evm_address__isnull=False,
+        ).exclude(evm_address="")
         return [
             MinerCollateral(
                 hotkey=m.hotkey,

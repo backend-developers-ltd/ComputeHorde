@@ -150,7 +150,7 @@ def sync_collaterals(deps: CollateralTaskDependencies | None = None) -> None:
 
     to_update = []
     for miner in miners:
-        if not miner.uid:
+        if miner.uid is None:
             continue
 
         evm_address = associations.get(miner.uid)
@@ -158,6 +158,7 @@ def sync_collaterals(deps: CollateralTaskDependencies | None = None) -> None:
         to_update.append(miner)
 
         if not miner.evm_address:
+            miner.collateral_wei = Decimal(0)
             continue
 
         if contract_address:

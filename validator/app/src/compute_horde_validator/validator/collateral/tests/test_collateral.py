@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from decimal import Decimal
 from typing import cast
 from unittest.mock import Mock
 
@@ -42,6 +43,7 @@ class TestListMinersWithCollateral:
 
         with setup_collateral(
             miners=[m1, m2, m3, m4],
+            evm_addresses={"hk1": "0xA", "hk2": "0xB", "hk3": "0xC", "hk4": "0xD"},
             collaterals_wei={"hk1": 500, "hk2": 999, "hk3": 1_000, "hk4": 2_000},
         ):
             with CollateralTestEnvironment():
@@ -50,6 +52,12 @@ class TestListMinersWithCollateral:
         hotkeys = {miner.hotkey for miner in result}
         assert hotkeys == {"hk3", "hk4"}
         assert all(miner.collateral_wei >= 1_000 for miner in result)
+
+    @pytest.mark.parametrize("evm_address", [None, ""])
+    def test_excludes_stale_collateral_without_evm_address(self, evm_address: str | None) -> None:
+        Miner.objects.create(hotkey="hk", evm_address=evm_address, collateral_wei=Decimal(2_000))
+
+        assert Collateral().list_miners_with_sufficient_collateral(min_amount_wei=1_000) == []
 
 
 class TestSlashCollateral:
@@ -189,6 +197,27 @@ class TestGetMinerCollateral:
 
 
 class TestSyncCollaterals:
+    @pytest.mark.parametrize("uid", [0, 1])
+    def test_sync_collaterals_clears_cached_balance_when_association_removed(
+        self, uid: int
+    ) -> None:
+        miner = Miner.objects.create(
+            hotkey="hk", uid=uid, evm_address="0xA", collateral_wei=Decimal(5_000)
+        )
+
+        with CollateralTestEnvironment() as env:
+            CollateralTaskHarness(
+                env=env,
+                neurons=[Mock(hotkey=miner.hotkey)],
+                block_number=12345,
+                block_hash="0xBLOCK",
+                associations={},
+            ).run()
+
+        miner.refresh_from_db()
+        assert (miner.evm_address, miner.collateral_wei) == (None, 0)
+        assert env.web3_calls == []
+
     def test_sync_collaterals_when_associations_available_updates_miners(self) -> None:
         m1 = Miner.objects.create(hotkey="hk1")
         m2 = Miner.objects.create(hotkey="hk2")
