@@ -416,6 +416,7 @@ def test_pick_miner_for_job__collateral_filter_keeps_subset(add_allowance):
         ip_version=4,
         port=expected_port,
         defaults={
+            "evm_address": "0x1234567890123456789012345678901234567890",
             "collateral_wei": Decimal(100),  # >= threshold
         },
     )
@@ -428,3 +429,17 @@ def test_pick_miner_for_job__collateral_filter_keeps_subset(add_allowance):
     # Real reservation should have non-empty blocks and reservation id
     assert job_route.allowance_blocks
     assert job_route.allowance_reservation_id is not None
+
+
+@pytest.mark.override_config(DYNAMIC_MINIMUM_COLLATERAL_AMOUNT_WEI=10)
+@pytest.mark.django_db(transaction=True)
+def test_pick_miner_for_job__rejects_stale_collateral_without_evm_address(add_allowance):
+    MinerModel.objects.bulk_create(
+        [
+            MinerModel(hotkey=miner.hotkey_ss58, collateral_wei=Decimal(100))
+            for miner in allowance().miners()
+        ]
+    )
+
+    with pytest.raises(NotEnoughCollateralException):
+        routing().pick_miner_for_job_request(JOB_REQUEST)
