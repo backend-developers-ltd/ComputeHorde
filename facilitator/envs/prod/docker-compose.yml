@@ -13,7 +13,7 @@ services:
         tag: '{{.Name}}'
 
   pylon:
-    image: docker.io/backenddevelopersltd/bittensor-pylon:2.5.0@sha256:5c1996a329ce4361a52dcae2fd04903cc2a9b86547f915e8ce284715c1bb6488
+    image: docker.io/backenddevelopersltd/bittensor-pylon:2.5.1@sha256:1596d5ef9b13bd78ac34386329b5ea4080faad134db41d95b06d97aee682f50e
     init: true
     restart: unless-stopped
     env_file: ./.env
