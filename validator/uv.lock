@@ -2652,7 +2652,7 @@ wheels = [
 [[package]]
 name = "turbobt"
 version = "0.2.3"
-source = { git = "https://github.com/bactensor/turbobt.git?rev=close_websocket_transport#0a60240b65e7f7b4d2680a6486824e3ba7fd9e67" }
+source = { git = "https://github.com/bactensor/turbobt.git?rev=close_websocket_transport#ae4b37f02990c4eae53842d9f8d490186a9465a0" }
 dependencies = [
     { name = "bittensor-drand" },
     { name = "bittensor-wallet" },
